@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from typing import Any, NamedTuple
 
 from sqlalchemy import and_, case, func, or_, select
@@ -34,7 +34,7 @@ from repowise.core.stack_trace import (
     map_to_repo_paths,
     parse_trace,
 )
-from repowise.core.test_paths import is_test_related_path
+from repowise.server._test_flags import FileTestFlags
 from repowise.server.mcp_server._graph_files import per_index
 from repowise.server.mcp_server._helpers import (
     LIKE_ESCAPE,
@@ -382,6 +382,22 @@ async def issue_files(ctx: Any, text: str, names: set[str] | None = None) -> Iss
     )
 
 
+async def _symbol_graph(
+    session: Any, repo_id: str, rows: Collection[WikiSymbol]
+) -> tuple[dict[str, GraphNode], FileTestFlags]:
+    """Load symbol ranking signals and their owning files' flags in one query."""
+    node_ids = {r.symbol_id for r in rows} | {r.file_path for r in rows}
+    result = await session.execute(
+        select(GraphNode).where(
+            GraphNode.repository_id == repo_id,
+            GraphNode.node_id.in_(node_ids),
+        )
+    )
+    nodes = {g.node_id: g for g in result.scalars().all()}
+    flags = FileTestFlags((p, g.is_test) for p, g in nodes.items() if g.node_type == "file")
+    return nodes, flags
+
+
 async def search_symbols_single(
     ctx: Any,
     query: str,
@@ -425,19 +441,12 @@ async def search_symbols_single(
         if not rows:
             return []
 
-        # One batched fetch of graph nodes: the symbols and their files.
-        node_ids = {r.symbol_id for r in rows} | {r.file_path for r in rows}
-        gres = await session.execute(
-            select(GraphNode).where(
-                GraphNode.repository_id == repository.id,
-                GraphNode.node_id.in_(node_ids),
-            )
-        )
-        gmap = {g.node_id: g for g in gres.scalars().all()}
-
+        gmap, flags = await _symbol_graph(session, repository.id, rows)
         deleted = await deleted_file_paths(session, repository.id, {r.file_path for r in rows})
         origins = (
-            await file_origins(session, repository.id, {r.file_path for r in rows})
+            await file_origins(
+                session, repository.id, {r.file_path for r in rows}, test_flags=flags
+            )
             if demoted
             else {}
         )
@@ -448,11 +457,8 @@ async def search_symbols_single(
         if is_excluded(row.file_path, spec) or row.file_path in deleted:
             continue
         g = gmap.get(row.symbol_id)
-        # The union here, unlike the ranking penalty above: ``kind`` splits the
-        # repo in two, and a fixture belongs on the test side of that line.
-        is_test = (g is not None and g.is_test) or is_test_related_path(
-            row.file_path or "", row.language
-        )
+        # The kind filter includes fixtures and other test support.
+        is_test = flags.is_test_material(row.file_path or "", row.language)
         if not _symbol_kind_for_request_kind(kind, is_test):
             continue
         score = _score_symbol(
@@ -479,6 +485,7 @@ async def search_symbols_single(
                 language=row.language,
                 centrality=(file_node.pagerank or 0.0) if file_node is not None else 0.0,
                 by_origin=demoted >= _ALL_DEMOTED,
+                is_test=flags.get(row.file_path),
             ),
             row.symbol_id or "",
         )

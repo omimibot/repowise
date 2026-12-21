@@ -9,6 +9,7 @@ from sqlalchemy import select
 from repowise.core.ingestion.symbol_identity import base_symbol_id
 from repowise.core.persistence.database import get_session
 from repowise.core.persistence.models import WikiSymbol
+from repowise.server._test_flags import file_test_flags
 
 # Patchable names are read off the package at call time so patches reach them.
 from repowise.server.mcp_server import tool_symbol as _pkg
@@ -69,6 +70,7 @@ async def _symbols_named(
         .limit(_NAME_SCAN_CAP)
     )
     rows = res.all()
+    flags = await file_test_flags(session, repo_id, (r.file_path for r in rows))
     # Best first, so the suggestions an agent retries lead with production code.
     ranked = sorted(
         rows,
@@ -79,6 +81,7 @@ async def _symbols_named(
             kind=r.kind,
             path=r.file_path,
             language=r.language,
+            is_test=flags.get(r.file_path),
         ),
     )
     symbols: dict[str, tuple[str, str, str]] = {}
