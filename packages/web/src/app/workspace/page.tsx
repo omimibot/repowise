@@ -10,7 +10,6 @@ import {
   OverviewSection,
   SectionLink,
   RepoRows,
-  type RepoRow,
 } from "@repowise-dev/ui/overview";
 // Direct path, not the `ui/stats` barrel: that barrel re-exports two
 // "use client" modules, which would drag a hydration boundary into this
@@ -29,6 +28,7 @@ import { getWorkspaceActions } from "@/lib/api/actions";
 import { RemoveWorkspaceRepoButton, SyncButton } from "./sync-buttons";
 import { getTranslations } from "next-intl/server";
 import { WorkspaceNextActionsPanel } from "./workspace-next-actions-panel";
+import { statusOf, toRow } from "./repo-row";
 import { workspaceDocFreshness } from "./doc-freshness";
 import { WorkspaceWelcomeMoment, type WorkspaceWelcomeFacts } from "@/components/welcome/workspace-welcome";
 
@@ -119,7 +119,10 @@ export default async function WorkspaceDashboardPage() {
   const docs = workspaceDocFreshness(repos);
   const docFreshness = docs.pct;
 
-  const rows = repos.slice().sort(byAttention).map(toRow);
+  const rows = repos
+    .slice()
+    .sort(byAttention)
+    .map((repo) => toRow(repo, workspace?.workspace_root));
   const lowest = lowestRepoHealth(rows);
   // The file pair that shared the most work sessions: its count is a floor on
   // how often the two repositories changed together (summing pairs would count
@@ -283,11 +286,6 @@ export default async function WorkspaceDashboardPage() {
   );
 }
 
-/** Status the server may not have stamped yet, derived the same way everywhere. */
-function statusOf(repo: WorkspaceRepoEntry): "indexed" | "needs_index" | "missing_dir" {
-  return repo.status ?? (repo.repo_id ? "indexed" : "needs_index");
-}
-
 /**
  * Worst first: never indexed, then missing on disk, then lowest health.
  * Mirrors the dashboard's ordering so the two lists read the same way.
@@ -305,29 +303,6 @@ function byAttention(a: WorkspaceRepoEntry, b: WorkspaceRepoEntry): number {
   const ha = a.health_score ?? Number.POSITIVE_INFINITY;
   const hb = b.health_score ?? Number.POSITIVE_INFINITY;
   return ha - hb;
-}
-
-function toRow(repo: WorkspaceRepoEntry): RepoRow {
-  return {
-    id: repo.alias,
-    name: repo.alias,
-    localPath: repo.path,
-    href: repo.repo_id ? `/repos/${repo.repo_id}/overview` : "/workspace",
-    status: statusOf(repo),
-    // The wire carries 0-100; RepoRows reads 0-10.
-    // Optional on the type, so a web build ahead of its server shows "—"
-    // rather than NaN.
-    health: repo.health_score == null ? null : repo.health_score / 10,
-    fileCount: repo.file_count,
-    hotspotCount: repo.hotspot_count,
-    docPageCount: repo.page_count,
-    docFreshPageCount: repo.fresh_page_count,
-    // The workspace payload has no per-repo dead-export count; zero omits
-    // that clause from the row.
-    deadExportCount: 0,
-    updatedAt: repo.indexed_at,
-    indexBehind: null,
-  };
 }
 
 /** One sentence naming what needs doing, or confirming nothing does. */
